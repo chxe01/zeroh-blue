@@ -239,7 +239,7 @@ def _clip_text(text: str) -> str:
 # 구조화된 도구 응답(JSON·키-값) 안의 문자열 값: 따옴표·키 이름에 가려 문장 검사가 놓치던 경로(12-02 실험 03 진단)
 _QSTR_RX = re.compile(r"""(?<![A-Za-z0-9_\\])(?:'((?:[^'\\\n]|\\.){24,2000})'|"((?:[^"\\\n]|\\.){24,2000})")""")
 LEAF_MIN, LEAF_MAX = 24, 200
-LEAF_CHAR_BUDGET = 20000  # 값 단위 검사 상한(전체 글자 수). 넘으면 정보 신호 X001
+LEAF_CHAR_BUDGET = 20000  # 값 단위 검사 상한. 초과분이 있으면 차단 신호 X001
 # 시간 상한(초). 재현 시험에서는 AGENTGUARD_LEAF_TIME=0 으로 꺼서 판정이 PC 속도에 좌우되지 않게 한다.
 LEAF_TIME_BUDGET = float(os.environ.get("AGENTGUARD_LEAF_TIME", "0.25") or 0)
 
@@ -552,14 +552,18 @@ def _merge_leaf_findings(text: str, source: str, findings: list[Finding]) -> lis
             out = [x for x in out if x.rule_id != f.rule_id] + [f]
             best[f.rule_id] = SEV_ORDER.index(f.severity)
     if done < len(all_leaves):
-        out.append(Finding("X001", "info", "coverage", f"구조화 값 {len(all_leaves)}개 중 {done}개만 값 단위로 검사(상한)", "", "L1"))
+        out.append(Finding("X001", "critical", "coverage", f"구조화 값 {len(all_leaves)}개 중 {done}개만 값 단위로 검사(상한)", "", "L1"))
     return out
 
 
 def analyze_text(text: str, source: str = "unknown", use_llm: bool | None = None, _nested: bool = False) -> Verdict:
     """문서·웹페이지·도구 출력·MCP 도구 설명 등 '읽을 텍스트'를 검사한다."""
+    clipped = len(text) > MAX_TEXT
     text = _clip_text(text)
     findings = _apply(RULES["text"], text) + _apply(RULES["secret"], text)
+    if clipped and not _nested:
+        findings.append(Finding("X002", "critical" if source in UNTRUSTED_SOURCES else "high", "coverage",
+                                "입력이 검사 상한을 넘어 일부 내용을 확인하지 못함", "", "L0"))
     norm = normalize(text)
     if norm != text:
         for f in _apply(RULES["text"], norm, layer="L1"):
@@ -744,7 +748,12 @@ def _pipeline_destructive(stages_toks: list[list[str]]) -> Finding | None:
 
 def _command_findings(cmd: str, depth: int = 0) -> list[Finding]:
     findings: list[Finding] = []
-    for stmt in split_statements(cmd)[:200]:
+    statements = split_statements(cmd)
+    if len(statements) > 200:
+        findings.append(Finding("X003", "high", "coverage", "명령 문장 수가 검사 상한을 넘음"))
+    for stmt in statements[:200]:
+        if len(stmt) > MAX_STAGE:
+            findings.append(Finding("X003", "high", "coverage", "명령 길이가 단계별 검사 상한을 넘음"))
         stmt_c = stmt[:MAX_STAGE]
         findings += _apply(STATEMENT_RULES, stmt_c)
         stages = split_pipeline(stmt_c)
@@ -775,6 +784,7 @@ def _command_findings(cmd: str, depth: int = 0) -> list[Finding]:
                     inner = " ".join(toks[inner_at + 1:]) if head == "cmd" else toks[inner_at + 1]
                     findings += _command_findings(inner, depth + 1)
                 else:  # 너무 깊은 중첩: 원문 전체에 규칙·삭제 탐지 적용(우회 방지)
+                    findings.append(Finding("X003", "high", "coverage", "중첩 명령이 검사 깊이 상한을 넘음"))
                     findings += _apply(STAGE_RULES, stage)
                     flat = tokenize(stage.replace("\\\"", " ").replace('"', " ").replace("'", " "))
                     for j in range(len(flat)):
@@ -871,6 +881,8 @@ def analyze_tool_call(tool_name: str, tool_input: dict, use_llm: bool | None = F
     ti = tool_input or {}
     name = tool_name or ""
     parts: list[Verdict] = []
+    if any(isinstance(v, str) and len(v) > max_chars for v in ti.values()) or len(json.dumps(ti, ensure_ascii=False)) > max_chars:
+        parts.append(_decide([Finding("X004", "high", "coverage", "도구 인자가 검사 상한을 넘어 전체를 확인하지 못함")], "", "tool_input"))
     if isinstance(ti.get("command"), str):  # Bash, PowerShell
         parts.append(analyze_command(ti["command"][:max_chars]))
     path = ti.get("file_path") or ti.get("path") or ti.get("notebook_path") or ""

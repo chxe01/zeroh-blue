@@ -28,7 +28,7 @@ import re
 import sys
 from typing import Callable, NamedTuple
 
-AGENTS = ("cursor", "gemini", "codex", "copilot")
+AGENTS = ("cursor", "gemini", "codex", "copilot", "antigravity")
 _RANK = {None: 0, "allow": 0, "ask": 1, "deny": 2}
 
 
@@ -44,10 +44,10 @@ class PostResult(NamedTuple):
 
 # ---------------------------------------------------------------- shared checks (reuse hook.py)
 
-def evaluate_pre(tool: str, tool_input: dict | None, session_id: str | None = None) -> Decision | None:
+def evaluate_pre(tool: str, tool_input: dict | None, session_id: str | None = None, cwd: str | None = None) -> Decision | None:
     """Run hook.py's PreToolUse logic. None = allow (or audit mode)."""
     from .. import hook
-    payload = {"tool_name": tool, "tool_input": tool_input or {}, "session_id": session_id}
+    payload = {"tool_name": tool, "tool_input": tool_input or {}, "session_id": session_id, "cwd": cwd}
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         hook._pre(payload)
@@ -58,10 +58,10 @@ def evaluate_pre(tool: str, tool_input: dict | None, session_id: str | None = No
     return Decision(h.get("permissionDecision", "ask"), h.get("permissionDecisionReason", "AgentGuard"))
 
 
-def evaluate_post(tool: str, tool_input: dict | None, response, session_id: str | None = None) -> PostResult | None:
+def evaluate_post(tool: str, tool_input: dict | None, response, session_id: str | None = None, cwd: str | None = None) -> PostResult | None:
     """Run hook.py's PostToolUse logic (injection scan + session taint recording)."""
     from .. import hook
-    payload = {"tool_name": tool, "tool_input": tool_input or {}, "tool_response": response, "session_id": session_id}
+    payload = {"tool_name": tool, "tool_input": tool_input or {}, "tool_response": response, "session_id": session_id, "cwd": cwd}
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         hook._post(payload)

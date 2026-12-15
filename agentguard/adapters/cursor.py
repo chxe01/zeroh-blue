@@ -29,7 +29,7 @@ Notes / uncertainty
     prints a valid object ({"permission": "allow"} when clean or in audit mode).
   - preToolUse ``tool_input`` field names for Write/Delete are not documented; we accept
     file_path / path / target_file. Marked UNVERIFIED.
-  - Errors: shell events -> "ask"; other permission events -> "allow" (fail-open, as hook.py).
+  - Inspection errors on permission events -> "deny".
 """
 from __future__ import annotations
 
@@ -125,10 +125,10 @@ def run(event: str) -> int:
         raw, payload = read_stdin()
         emit(_handle(event, payload))
     except Exception as e:  # noqa: BLE001
-        if event == "beforeShellExecution" and not audit_mode():
-            emit({"permission": "ask", "user_message": error_reason(e), "agent_message": error_reason(e)})
-        elif event in PERMISSION_EVENTS:
-            emit({"permission": "allow"})  # fail-open (empty output would block in Cursor)
+        if event in PERMISSION_EVENTS and not audit_mode():
+            emit({"permission": "deny", "user_message": error_reason(e), "agent_message": error_reason(e)})
+        elif event == "postToolUse" and not audit_mode():
+            emit({"additional_context": error_reason(e)})
     return 0
 
 
@@ -139,7 +139,7 @@ def hooks_config(python: str = sys.executable) -> dict:
         "beforeMCPExecution": h("beforeMCPExecution"),
         "beforeReadFile": h("beforeReadFile"),
         "preToolUse": h("preToolUse", matcher="Write|Delete"),
-        "postToolUse": h("postToolUse", matcher="MCP:.*|Shell|Read|Grep|.*[Ww]eb.*"),
+        "postToolUse": h("postToolUse", matcher=".*"),
         "afterFileEdit": h("afterFileEdit"),
     }}
 

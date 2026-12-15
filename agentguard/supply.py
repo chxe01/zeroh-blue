@@ -692,7 +692,11 @@ def check_package(eco: str, name: str, *, version: str | None = None, trust_popu
 def check_command(cmd: str, *, network: bool = True) -> Verdict:
     """설치 명령 전체를 판정. 같은 규칙이라도 패키지별로 따로 점수에 넣는다(rule_id에 이름을 붙임)."""
     findings: list[Finding] = []
+    if len(cmd) > 8192:
+        findings.append(Finding("SC014", "high", "coverage", "설치 명령이 파싱 상한을 넘어 일부 패키지를 확인하지 못함", "", "L0"))
     pkgs = parse_install(cmd)
+    if sum(eco in ("npm", "pypi") and norm_name(eco, name) not in POPULAR.get(eco, set()) for eco, name, _ in pkgs) > MAX_PKGS:
+        findings.append(Finding("SC015", "high", "coverage", "설치 패키지가 온라인 조회 상한을 넘어 일부를 확인하지 못함", "", "L0"))
     offline = not network
     osv_offline = not network
     checked = 0

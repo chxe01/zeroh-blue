@@ -27,13 +27,13 @@ Matching known attack phrases is not enough. AgentGuard also tracks **whether th
 | **Agent action gate** | Returns `allow`, `ask` or `deny` before a tool call runs |
 | **Content inspection** | Flags hidden instructions and secrets in text an agent reads |
 | **Session taint** | Remembers exposure to untrusted content and tightens later decisions |
-| **MCP proxy** | Pins tool definitions on first use and inspects calls and results |
+| **MCP proxy** | Records tool definitions for explicit approval and inspects stdio calls and results |
 | **Supply chain** | Checks package installs for missing, new, look-alike or known-vulnerable packages |
 | **Model files** | Inspects model files statically, without loading them |
 | **Endpoint monitor** | Alerts on suspicious processes, persistence and ransomware-like activity; never kills processes automatically |
 | **Posture checks** | Read-only PC checks with a find → fix → re-check ledger |
 
-Adapters for Cursor, Gemini, Codex and Copilot print a configuration preview and are never installed automatically.
+Adapters for Cursor, Gemini, Codex, Copilot and Antigravity print a configuration preview and are never installed automatically.
 
 ## How it works
 
@@ -100,6 +100,11 @@ The meter stores counts, timings and verdicts. It does not store commands, file 
 | `AGENTGUARD_ORG_DOMAINS` | Domains treated as internal to your organization |
 | `AGENTGUARD_HOME` | Data directory (default: `~/.agentguard`) |
 
+Remembering approved destinations is off by default. To enable it, set `{"approvals":{"remember_destinations":true}}` in `config.json`; exact addresses then expire after 24 hours.
+After 10 confirmation prompts in one session, further high-risk actions are denied until a new session starts.
+
+In enforce mode, first-seen stdio MCP tools need explicit approval. Inspect them in audit mode, review the tool and its SHA-256 in `~/.agentguard/mcp_pins.json`, then run `python -m agentguard.mcp_proxy approve <server> <tool> --sha256 <hash>`. The stdio proxy does not inspect remote HTTP/SSE servers; `mcp-wrap --mode enforce --apply` refuses configurations containing them.
+
 ## Evaluation
 
 We publish weak results along with good ones. Sealed sets are scored once, after the version is frozen.
@@ -130,6 +135,7 @@ In a minimal offline Linux sandbox, 267 of 275 unit tests passed, 2 were skipped
 - An `ask` protects only if the person declines an unsafe action.
 - A process with the same user permissions may try to tamper with local state. See the [threat model](docs/threat-model.md) (Korean).
 - The current hook format has not yet been verified in the real hook runner.
+- Codex hosted web search is outside local hooks, and hook execution failures or timeouts may be allowed by the host. Antigravity user and workspace hooks also fail open on execution errors.
 - The audit meter drops a line, uncounted, if the log stays locked through all retries. A data directory on a network drive is not supported for measurement.
 - Model weights, third-party rule sets and evaluation data are not included.
 

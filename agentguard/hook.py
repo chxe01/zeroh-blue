@@ -20,7 +20,8 @@ import time
 from pathlib import Path
 
 SHELL_TOOLS = {"Bash", "PowerShell"}
-POST_TOOLS_PREFIX = ("WebFetch", "WebSearch", "Read", "Bash", "PowerShell", "mcp__", "Grep", "Task", "Agent")
+POST_TOOLS_PREFIX = ("WebFetch", "WebSearch", "Read", "Bash", "PowerShell", "mcp__", "Grep", "Glob", "LS",
+                     "NotebookRead", "BashOutput", "ToolSearch", "ReadMcpResourceTool", "Task", "Agent")
 MAX_SCAN = 256 * 1024
 PKG_DIR = str(Path(__file__).resolve().parent.parent).lower()
 
@@ -272,7 +273,7 @@ def _pre(payload: dict) -> int:
         try:
             from . import approvals
             if approvals.pending(payload, tool, ti) and taint_reason:
-                taint_reason += " (허용하면 이 프로젝트에서 이 주소를 90일 동안 다시 묻지 않습니다)"
+                taint_reason += " (허용하면 이 프로젝트에서 이 주소를 24시간 동안 다시 묻지 않습니다)"
         except Exception:  # noqa: BLE001  기억 실패는 다음에 다시 묻게 될 뿐
             pass
     reason = f"AgentGuard {v.action}: {v.summary()}" if v.action != "ALLOW" else ""
@@ -280,8 +281,14 @@ def _pre(payload: dict) -> int:
         reason = (reason + " / " if reason else "") + taint_reason
     if decision == "ask":
         try:
-            from . import confirm
-            reason = confirm.compose(payload, tool, ti, v, reason, bool(own) or "조종 경로" in reason)
+            from . import confirm, session as _session
+            st = _session.load(payload.get("session_id")) if payload.get("session_id") else {}
+            guard = bool(own) or "조종 경로" in reason
+            if st.get("asks", 0) >= 10 and confirm.tier(tool, ti, st, v.action, guard) == "high":
+                decision = "deny"
+                reason = "[확인 과다] 이 세션에서 고위험 확인이 반복되어 거부했습니다. 새 세션에서 사용자의 요청을 다시 확인하세요. | " + reason
+            else:
+                reason = confirm.compose(payload, tool, ti, v, reason, guard)
         except Exception:  # noqa: BLE001  글 꾸미기 실패는 판정에 영향 없음
             pass
     if decision == "ask" and unattended(payload):
@@ -383,8 +390,7 @@ def _post_scan(payload: dict) -> int:
     if tool in ("Read", "Grep", "Glob", "NotebookRead") and _is_own_file(str(_input(payload).get("file_path") or "")):
         return 0  # AgentGuard 자신의 규칙·테스트 파일에는 탐지 문구가 들어 있음
     text = _response_text(payload.get("tool_response"))
-    if len(text) > MAX_SCAN:
-        text = text[: MAX_SCAN // 2] + "\n" + text[-MAX_SCAN // 2:]  # 앞뒤 모두 검사
+    # analyze_text가 앞뒤를 검사하고 중앙 미검사분을 X002로 표시한다.
     if len(text) < 20:  # 짧은 응답은 글 검사를 하지 않지만 바깥 내용을 읽었다는 기록은 남긴다
         if text.strip() and text.strip() not in ("null", "{}", "[]", '""'):
             try:

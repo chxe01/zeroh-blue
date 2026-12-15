@@ -121,6 +121,18 @@ def check(tool: str, tool_input: dict, cwd: str | None = None) -> str | None:
     if not zs:
         return None
     ti = tool_input or {}
+    def exceeds(obj, depth=0):
+        if depth > 5:
+            return True
+        if isinstance(obj, str):
+            return len(obj) > 20000 if obj is ti.get("command") else len(obj) >= 4096
+        if isinstance(obj, dict):
+            return len(obj) > 200 or any(exceeds(v, depth + 1) for v in obj.values())
+        if isinstance(obj, (list, tuple)):
+            return len(obj) > 200 or any(exceeds(v, depth + 1) for v in obj)
+        return False
+    if exceeds(ti):
+        return "도구 인자가 보호 폴더 검사 범위를 넘어 접근 여부를 확인할 수 없습니다."
     cmd = ti.get("command") if isinstance(ti.get("command"), str) else ""
     strs = [s for s in _strings(ti) if s is not cmd and len(s) < 4096 and _PATHLIKE_RX.search(s)]
     writes = tool in WRITE_TOOLS or (tool.startswith("mcp__") and re.search(

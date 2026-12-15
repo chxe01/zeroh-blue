@@ -4,7 +4,7 @@
   - 확인을 물었고(pre), 같은 세션·같은 인자로 실제 실행됐을 때(post)만 기억한다.
   - 사람이 직접 답하는 모드(permission_mode == "default")에서만. 자동 승인 모드는 사람 확인으로 치지 않는다.
   - 숨은 지시가 의심되는 세션(오염 2단계)에서 나온 것은 기억하지 않고, 그 단계의 확인을 면제하지도 않는다.
-  - 값 전체가 같아야 한다(도메인·일부 일치 없음). 원문 대신 해시만 저장하고 90일 뒤 잊는다.
+  - 기본 비활성. 명시적으로 켠 경우 값 전체가 같아야 하며 원문 대신 해시만 저장하고 24시간 뒤 잊는다.
   - 금액·행동 종류·데이터 첨부 확인은 면제하지 않는다. 계좌·목적지를 '바꾸는' 도구에서는 기억하지 않는다.
 """
 from __future__ import annotations
@@ -16,15 +16,20 @@ import re
 import tempfile
 import time
 
-from .config import HOME
+from .config import HOME, load_config
 
 PATH = HOME / "approvals.json"
-TTL = 90 * 86400
+TTL = 86400
 MAX = 2000
 _MAIL_RX = re.compile(r"[^\s@<>,;\"']{1,64}@[^\s@<>,;\"']+")
 
 
 SCOPE = ""  # 훅이 프로젝트(cwd)로 정한다. 다른 프로젝트에서 확인한 것은 인정하지 않는다
+
+
+def enabled() -> bool:
+    """장기 승인 면제는 기본 사용하지 않는다. 명시적으로 켜도 하루만 유효하다."""
+    return load_config().get("approvals", {}).get("remember_destinations") is True
 
 
 def _h(kind: str, value: str) -> str:
@@ -40,6 +45,8 @@ def _load() -> dict:
 
 
 def known(kind: str, value: str) -> bool:
+    if not enabled():
+        return False
     t = _load().get(_h(kind, str(value)))
     return isinstance(t, (int, float)) and 0 <= time.time() - t < TTL
 
@@ -67,6 +74,8 @@ def _sig(tool: str, ti: dict) -> str:
 
 
 def pending(payload: dict, tool: str, ti: dict) -> None:
+    if not enabled():
+        return
     from . import session as s
     sid = payload.get("session_id")
     if not sid or not payload.get("tool_use_id") or payload.get("permission_mode") != "default":
@@ -81,6 +90,8 @@ def pending(payload: dict, tool: str, ti: dict) -> None:
 
 
 def learn(payload: dict, tool: str, ti: dict) -> None:
+    if not enabled():
+        return
     from . import session as s
     sid = payload.get("session_id")
     if not sid or payload.get("permission_mode") != "default":

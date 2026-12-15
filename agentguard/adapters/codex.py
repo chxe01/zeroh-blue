@@ -28,7 +28,7 @@ import re
 import sys
 
 from . import (Decision, ask_fallback, audit_mode, combine, emit, error_reason, evaluate_post, evaluate_pre,
-               hook_command, main as _main, parse_json_maybe, raw_mentions_shell, raw_of, read_stdin)
+               hook_command, main as _main, parse_json_maybe, read_stdin)
 
 AGENT = "codex"
 EVENTS = ("PreToolUse", "PostToolUse")
@@ -89,8 +89,11 @@ def run(event: str) -> int:
                     out.update(decision="block", reason=r.message)
                 emit(out)
     except Exception as e:  # noqa: BLE001
-        if event == "PreToolUse" and raw_mentions_shell(raw_of(e, raw)) and not audit_mode():
-            emit(_pre_output(Decision("ask", error_reason(e))))
+        if event == "PreToolUse" and not audit_mode():
+            emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                         "permissionDecisionReason": error_reason(e)}})
+        elif event == "PostToolUse" and not audit_mode():
+            emit({"continue": False, "stopReason": error_reason(e), "systemMessage": error_reason(e)})
     return 0
 
 
@@ -99,7 +102,7 @@ def toml_snippet(python: str = sys.executable) -> str:
         cmd = hook_command(AGENT, ev, python).replace("'", "")
         return (f"[[hooks.{ev}]]\nmatcher = '{matcher}'\n\n[[hooks.{ev}.hooks]]\ntype = \"command\"\n"
                 f"command = '{cmd}'\ntimeout = 15\nstatusMessage = \"AgentGuard check\"\n")
-    return block("PreToolUse", "*") + "\n" + block("PostToolUse", "^(Bash|mcp__.*)$")
+    return block("PreToolUse", "*") + "\n" + block("PostToolUse", "*")
 
 
 def install_preview() -> str:

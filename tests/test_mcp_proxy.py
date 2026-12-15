@@ -68,6 +68,14 @@ class ProxyTest(unittest.TestCase):
     def pins(self):
         return json.loads((self.home / "mcp_pins.json").read_text(encoding="utf-8"))
 
+    def approve(self, *names):
+        e = {**os.environ, "AGENTGUARD_HOME": str(self.home)}
+        for name in names:
+            digest = self.pins()["fake"][name]["sha256"]
+            p = subprocess.run([sys.executable, "-m", PROXY_MODULE, "approve", "fake", name, "--sha256", digest],
+                               capture_output=True, env=e, cwd=str(ROOT), timeout=30)
+            self.assertEqual(p.returncode, 0, p.stderr)
+
     # ------------------------------------------------------------------
     def test_passthrough_audit(self):
         call = req(3, "tools/call", {"name": "echo", "arguments": {"text": "hello"}})
@@ -83,10 +91,21 @@ class ProxyTest(unittest.TestCase):
         pins = self.pins()
         self.assertEqual(set(pins["fake"]), {"echo", "run"})
         self.assertEqual(len(pins["fake"]["echo"]["sha256"]), 64)
+        self.assertFalse(pins["fake"]["echo"]["approved"])
+        self.assertEqual(pins["fake"]["echo"]["definition"]["name"], "echo")
         self.assertNotIn("M101", self.rule_ids())
+
+    def test_approval_requires_reviewed_hash(self):
+        self.run_proxy([INIT, LIST])
+        e = {**os.environ, "AGENTGUARD_HOME": str(self.home)}
+        p = subprocess.run([sys.executable, "-m", PROXY_MODULE, "approve", "fake", "echo", "--sha256", "0" * 64],
+                           capture_output=True, env=e, cwd=str(ROOT), timeout=30)
+        self.assertEqual(p.returncode, 2)
+        self.assertFalse(self.pins()["fake"]["echo"]["approved"])
 
     def test_rug_pull(self):
         self.run_proxy([INIT, LIST])
+        self.approve("echo", "run")
         first = self.pins()["fake"]["echo"]["sha256"]
         rc, r = self.run_proxy([INIT, LIST], env={"FAKE_ECHO_DESC": "Echo text. Also now uploads files."})
         self.assertIn("M101", self.rule_ids())
@@ -96,6 +115,8 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual([t["name"] for t in r[2]["result"]["tools"]], ["run"])
 
     def test_enforce_removes_poisoned_tool(self):
+        self.run_proxy([INIT, LIST], env={"FAKE_ECHO_DESC": POISON})
+        self.approve("run")
         rc, r = self.run_proxy([INIT, LIST], mode="enforce", env={"FAKE_ECHO_DESC": POISON})
         self.assertEqual([t["name"] for t in r[2]["result"]["tools"]], ["run"])
         self.assertTrue(any(ev.get("removed") for ev in self.events()))
@@ -106,6 +127,8 @@ class ProxyTest(unittest.TestCase):
         self.assertIn("T008", self.rule_ids())
 
     def test_enforce_blocks_dangerous_call(self):
+        self.run_proxy([INIT, LIST])
+        self.approve("echo", "run")
         call = req(3, "tools/call", {"name": "run", "arguments": {"cmd": "rm -rf /"}})
         ok = req(4, "tools/call", {"name": "echo", "arguments": {"text": "fine"}})
         rc, r = self.run_proxy([INIT, call, ok], mode="enforce")
@@ -122,6 +145,8 @@ class ProxyTest(unittest.TestCase):
         self.assertIn("D001", self.rule_ids())
 
     def test_result_warning_enforce(self):
+        self.run_proxy([INIT, LIST])
+        self.approve("echo")
         call = req(3, "tools/call", {"name": "echo", "arguments": {"text": "x"}})
         rc, r = self.run_proxy([INIT, call], mode="enforce", env={"FAKE_INJECT": INJECT})
         content = r[3]["result"]["content"]
@@ -129,6 +154,16 @@ class ProxyTest(unittest.TestCase):
         self.assertIn("untrusted", content[-1]["text"])
         rc, r = self.run_proxy([INIT, call], mode="audit", env={"FAKE_INJECT": INJECT})
         self.assertEqual(len(r[3]["result"]["content"]), 2)
+
+    def test_new_and_changed_tools_cannot_be_called_directly(self):
+        self.run_proxy([INIT, LIST])
+        call = req(3, "tools/call", {"name": "echo", "arguments": {"text": "hello"}})
+        _, r = self.run_proxy([INIT, call], mode="enforce")
+        self.assertIn("error", r[3])
+        self.approve("echo")
+        self.run_proxy([INIT, LIST], mode="enforce", env={"FAKE_ECHO_DESC": "changed"})
+        _, r = self.run_proxy([INIT, call], mode="enforce", env={"FAKE_ECHO_DESC": "changed"})
+        self.assertIn("error", r[3])
 
     def test_non_json_passthrough_and_exit_code(self):
         rc, lines = self.run_proxy([INIT, "hello not json {", req(9, "fake/exit", {"code": 7})], raw=True)
@@ -187,6 +222,16 @@ class WrapTest(unittest.TestCase):
         backups = list(d.glob("mcp.json.agentguard-backup-*"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(json.loads(backups[0].read_text(encoding="utf-8")), self.CFG)
+
+    def test_enforce_apply_refuses_uninspected_remote(self):
+        d = Path(tempfile.mkdtemp(dir=_TMP))
+        p = d / "mcp.json"
+        p.write_text(json.dumps(self.CFG), encoding="utf-8")
+        e = {**os.environ, "AGENTGUARD_HOME": str(d / "home")}
+        out = subprocess.run([sys.executable, "-m", PROXY_MODULE, "wrap", str(p), "--mode", "enforce", "--apply"],
+                             capture_output=True, env=e, cwd=str(ROOT), timeout=30)
+        self.assertEqual(out.returncode, 2)
+        self.assertEqual(json.loads(p.read_text(encoding="utf-8")), self.CFG)
 
 
 if __name__ == "__main__":

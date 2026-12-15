@@ -289,7 +289,7 @@ class ProxyUnit(unittest.TestCase):
         self.assertIsNone(p.inspect_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
         msg = {"jsonrpc": "2.0", "id": 2.0, "result": {"tools": _tools()}}
         self.assertTrue(p.inspect_response(msg))
-        self.assertEqual([t["name"] for t in msg["result"]["tools"]], ["echo"])
+        self.assertEqual([t["name"] for t in msg["result"]["tools"]], [])  # first-seen tools need approval
         self.assertEqual(p.pending, {})
 
     def test_unmatched_response_enforce(self):
@@ -300,7 +300,7 @@ class ProxyUnit(unittest.TestCase):
             msg2 = {"jsonrpc": "2.0", "id": "zz", "result": {"content": [{"type": "text", "text": INJECT}]}}
             self.assertTrue(p.inspect_response(msg2))
         self.assertTrue(any("unmatched response" in r for r in cm.output))
-        self.assertEqual([t["name"] for t in msg["result"]["tools"]], ["echo"])
+        self.assertEqual([t["name"] for t in msg["result"]["tools"]], [])
         self.assertIn("untrusted", msg2["result"]["content"][-1]["text"])
 
     def test_unmatched_response_audit_untouched(self):
@@ -340,6 +340,20 @@ class ProxyUnit(unittest.TestCase):
         titles = [t for _, t, _, _ in self.alerts]
         self.assertIn("prompts/get review", titles)
         self.assertIn("resources/read file:///a", titles)
+
+    def test_oversized_mcp_content_is_withheld(self):
+        p = self.proxy()
+        long_text = "safe " * (mp.MAX_INSPECT // 5 + 10)
+        call = {"jsonrpc": "2.0", "id": 21, "result": {"content": [{"type": "text", "text": long_text}]}}
+        p.pending[mp._id_key(21)] = ("tools/call", "echo")
+        self.assertTrue(p.inspect_response(call))
+        self.assertNotIn(long_text[:100], json.dumps(call))
+        self.assertTrue(call["result"]["isError"])
+        prompt = {"jsonrpc": "2.0", "id": 22, "result": {"messages": [{"role": "user", "content":
+                  {"type": "text", "text": long_text}}]}}
+        p.pending[mp._id_key(22)] = ("prompts/get", "x")
+        self.assertTrue(p.inspect_response(prompt))
+        self.assertNotIn("result", prompt)
 
     # ---- finding 4: pin hash covers annotations/title/outputSchema, old pins upgraded once
     def test_pin_covers_annotations(self):
@@ -390,6 +404,7 @@ class ProxyUnit(unittest.TestCase):
 
     def test_request_inspection_error_fails_closed(self):
         call = {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "run", "arguments": {"cmd": "ls"}}}
+        mp.save_pins({"srv": {"run": {"sha256": "reviewed", "approved": True}}})
         with mock.patch.object(engine, "analyze_tool_call", side_effect=RuntimeError("boom")), \
                 self.assertLogs("agentguard.mcp_proxy", logging.ERROR):
             r = self.proxy().safe_inspect_request(dict(call))

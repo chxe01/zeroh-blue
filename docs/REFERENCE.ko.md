@@ -35,7 +35,7 @@ critical 1개 또는 점수 100 이상 = 차단, 30 이상 = 경고.
 | 보호 폴더 | `agentguard zone add <경로> [--deny]` | 읽기 전용·접근 금지 폴더. 훅에서 거부 |
 | 훅 감사 모드 | `AGENTGUARD_HOOK_MODE=audit` 또는 config `hook.mode` | 판정을 기록만(도입 초기 오탐 측정용) |
 | 패키지 가드 | `agentguard pkg npm install x` · `python -m agentguard.supply mcp` | 없는 패키지(슬롭스쿼팅)·신생·유사 이름·설치 스크립트·**OSV 악성(MAL-)**·취약 버전. 훅이 설치 명령에 자동 적용 |
-| MCP 보안 프록시 | `python -m agentguard.mcp_proxy --name s -- <서버 명령>` · `agentguard mcp-wrap <설정>`(미리보기) | 도구 정의 최초 고정(TOFU, 러그풀 탐지), 호출·결과 검사, audit/enforce |
+| MCP 보안 프록시 | `python -m agentguard.mcp_proxy --name s -- <서버 명령>` · `agentguard mcp-wrap <설정>`(미리보기) | stdio 도구 정의는 최초 기록 후 해시 확인과 명시 승인 필요(`python -m agentguard.mcp_proxy approve s <도구> --sha256 <해시>`). 변경·미승인 도구 호출 차단. HTTP/SSE는 검사하지 않음 |
 | 지침·메모리 파일 감시 | `python -m agentguard.context_guard scan|baseline|diff`, 실시간 감시 `context` 센서 | AGENTS.md·CLAUDE.md·스킬·.cursor/rules·git 실행 키(core.fsmonitor 등), 내려받은 지침 파일. 출처 기반 신뢰(공식 마켓플레이스) |
 | GGUF 채팅 템플릿 검사 | `agentguard model x.gguf` | Jinja 샌드박스 탈출 가젯·숨은 시스템 지시 |
 | 감사 로그 해시 체인 | `agentguard events --verify` | 변조·중간 삭제 탐지 |
@@ -43,7 +43,7 @@ critical 1개 또는 점수 100 이상 = 차단, 30 이상 = 경고.
 | 규정 대응 보고서 | `agentguard report` | KISA 매뉴얼·OWASP·금융위·AI 기본법 §34 대응표를 실측으로(MD·HTML) |
 | 브라우저 확장 | `C:\zeroh\agentguard-ext` | AI 챗 붙여넣기·전송 전 비밀정보·개인정보 경고(네트워크 권한 없음), 실브라우저 26/26 |
 | 평가 파이프라인 확장 | `agentguard eval` | 수작업 조정셋(dev)·검증셋(test) 분리. test: 3.3%→80% 탐지, 13.3%→0% 오탐 |
-| 다른 에이전트 훅 | `python -m agentguard.adapters.<cursor\|gemini\|codex\|copilot> preview` | 설정 조각만 출력(자동 설치 안 함). ask 미지원 에이전트는 `AGENTGUARD_ASK_FALLBACK=deny\|allow` |
+| 다른 에이전트 훅 | `python -m agentguard.adapters.<cursor\|gemini\|codex\|copilot\|antigravity> preview` | 설정 조각만 출력(자동 설치 안 함). ask 미지원 에이전트는 `AGENTGUARD_ASK_FALLBACK=deny\|allow` |
 | 자체 보안 | `docs/threat-model.md` | 독립 보안 리뷰 15건 수정: 설명 단어 우회(C1), 정규식 역추적(C2·H6), MCP id 위장(H1), 세션 오염 경쟁·범위(H2·H3), 보호 폴더 경로 우회(H4), 셸로 AgentGuard 끄기 차단(C024), 감사 로그 앵커(M1), 웹 서버 제한(M2·M3) |
 
 ## 사용

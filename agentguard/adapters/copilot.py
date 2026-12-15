@@ -28,7 +28,7 @@ import json
 import sys
 
 from . import (Decision, audit_mode, emit, error_reason, evaluate_post, evaluate_pre, hook_command,
-               main as _main, parse_json_maybe, raw_mentions_shell, raw_of, read_stdin)
+               main as _main, parse_json_maybe, read_stdin)
 
 AGENT = "copilot"
 EVENTS = ("preToolUse", "postToolUse", "PreToolUse", "PostToolUse")
@@ -82,15 +82,15 @@ def run(event: str) -> int:
         else:
             evaluate_post(tool, ti, _result_text(p), sid)  # taint + log only (output schema undocumented)
     except Exception as e:  # noqa: BLE001
-        if pre and raw_mentions_shell(raw_of(e, raw)) and not audit_mode():
-            emit(_decision_out(Decision("ask", error_reason(e))))
+        if pre and not audit_mode():
+            emit(_decision_out(Decision("deny", error_reason(e))))
     return 0
 
 
 def hooks_file(python: str = sys.executable) -> dict:
     h = lambda ev: [{"type": "command", "command": hook_command(AGENT, ev, python), "timeoutSec": 15}]  # noqa: E731
     return {"version": 1, "hooks": {"preToolUse": h("preToolUse"),
-                                    "postToolUse": [{**h("postToolUse")[0], "matcher": "web_fetch|web_search|mcp.*|bash|powershell|view"}]}}
+                                    "postToolUse": [{**h("postToolUse")[0], "matcher": ".*"}]}}
 
 
 def install_preview() -> str:

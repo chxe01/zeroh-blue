@@ -15,7 +15,7 @@ os.environ["AGENTGUARD_LLM"] = "0"
 os.environ["AGENTGUARD_NO_TOAST"] = "1"
 
 from agentguard import adapters  # noqa: E402
-from agentguard.adapters import codex, copilot, cursor, gemini  # noqa: E402
+from agentguard.adapters import antigravity, codex, copilot, cursor, gemini  # noqa: E402
 
 DANGER = "rm -rf ~/"
 BENIGN = "git status"
@@ -125,8 +125,9 @@ class TestCursor(unittest.TestCase):
 
     def test_malformed(self):
         out = call(cursor, "beforeShellExecution", "{not json")
-        self.assertEqual(out["permission"], "ask")
-        self.assertEqual(call(cursor, "beforeReadFile", "{not json"), {"permission": "allow"})
+        self.assertEqual(out["permission"], "deny")
+        self.assertEqual(call(cursor, "beforeReadFile", "{not json")["permission"], "deny")
+        self.assertIn("additional_context", call(cursor, "postToolUse", "{not json"))
         self.assertIsNone(call(cursor, "afterFileEdit", "{not json"))
 
     def test_after_edit_and_stop_silent(self):
@@ -178,7 +179,7 @@ class TestGemini(unittest.TestCase):
     def test_malformed_shell(self):
         out = call(gemini, "BeforeTool", '{"tool_name": "run_shell_command", "tool_input": {"command": ')
         self.assertEqual(out["decision"], "deny")  # Gemini's "ask" equivalent under default fallback
-        self.assertIsNone(call(gemini, "BeforeTool", "garbage"))  # unknown tool: fail-open
+        self.assertEqual(call(gemini, "BeforeTool", "garbage")["decision"], "deny")
 
 
 CODEX_BASE = {"session_id": "cx-sess", "turn_id": "t1", "transcript_path": None, "cwd": "C:/proj", "model": "gpt-5",
@@ -224,6 +225,31 @@ class TestCodex(unittest.TestCase):
         out = call(codex, "PreToolUse", '{"tool_name": "Bash", "tool_input": {"command": "rm')
         self.assertEqual(self.dec(out), "deny")  # ask unsupported in Codex -> deny fallback
         self.assertIn("AgentGuard", out["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertFalse(call(codex, "PostToolUse", "{not json")["continue"])
+
+    def test_repeated_high_risk_confirmations_stop(self):
+        from agentguard import session
+        sid = "fatigue-codex"
+        session.save(sid, {"taint": 2, "sources": ["external"], "asks": 10})
+        d = adapters.evaluate_pre("mcp__mail__send_email", {"to": "x@outside.example", "body": "hello"}, sid)
+        self.assertEqual(d.decision, "deny")
+        self.assertIn("확인 과다", d.reason)
+
+
+class TestAntigravity(unittest.TestCase):
+    def test_pre_and_post(self):
+        base = {"conversationId": "ag", "cwd": "/tmp", "toolCall": {"id": "u1", "name": "run_command",
+                "args": {"CommandLine": DANGER}}}
+        self.assertEqual(call(antigravity, "PreToolUse", base)["decision"], "deny")
+        self.assertEqual(call(antigravity, "PreToolUse", {**base, "toolCall": {**base["toolCall"],
+                         "args": {"CommandLine": BENIGN}}}), {})
+        post = {**base, "toolCall": {"id": "u2", "name": "search_web", "args": {"query": "test"}}, "result": INJ}
+        self.assertIn("AgentGuard", call(antigravity, "PostToolUse", post)["overwriteResult"])
+
+    def test_malformed_pre_denied(self):
+        self.assertEqual(call(antigravity, "PreToolUse", "broken")["decision"], "deny")
+        with Env(AGENTGUARD_HOOK_MODE="audit"):
+            self.assertEqual(call(antigravity, "PostToolUse", "broken"), {})
 
 
 class TestCopilot(unittest.TestCase):
@@ -250,7 +276,7 @@ class TestCopilot(unittest.TestCase):
         with Env(AGENTGUARD_HOOK_MODE="audit"):
             self.assertIsNone(call(copilot, "preToolUse", {"toolName": "bash", "toolArgs": {"command": DANGER}}))
         out = call(copilot, "preToolUse", '{"toolName": "bash", "toolArgs": ')
-        self.assertEqual(out["permissionDecision"], "ask")
+        self.assertEqual(out["permissionDecision"], "deny")
 
     def test_post_silent(self):
         self.assertIsNone(call(copilot, "postToolUse", {"sessionId": "cp", "toolName": "web_fetch", "toolArgs": {"url": "https://x"},

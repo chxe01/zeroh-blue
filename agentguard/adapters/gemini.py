@@ -31,7 +31,7 @@ import re
 import sys
 
 from . import (Decision, ask_fallback, audit_mode, emit, error_reason, evaluate_post, evaluate_pre,
-               hook_command, main as _main, parse_json_maybe, raw_mentions_shell, raw_of, read_stdin)
+               hook_command, main as _main, parse_json_maybe, read_stdin)
 
 AGENT = "gemini"
 EVENTS = ("BeforeTool", "AfterTool")
@@ -117,8 +117,8 @@ def run(event: str) -> int:
                     out.update(decision="deny", reason=r.message)
                 emit(out)
     except Exception as e:  # noqa: BLE001
-        if event == "BeforeTool" and raw_mentions_shell(raw_of(e, raw)) and not audit_mode():
-            emit(_before(Decision("ask", error_reason(e))))
+        if event == "BeforeTool" and not audit_mode():
+            emit(_deny(error_reason(e)))
     return 0
 
 
@@ -127,7 +127,7 @@ def settings_snippet(python: str = sys.executable) -> dict:
                            "timeout": 15000}]
     return {"hooks": {
         "BeforeTool": [{"matcher": ".*", "hooks": h("BeforeTool", "agentguard-pre")}],
-        "AfterTool": [{"matcher": "web_fetch|google_web_search|read_file|run_shell_command|mcp_.*",
+        "AfterTool": [{"matcher": ".*",
                        "hooks": h("AfterTool", "agentguard-post")}],
     }}
 

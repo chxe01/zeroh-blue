@@ -182,6 +182,7 @@ def check_mcp_server(name: str, spec: dict) -> list[Finding]:
                 if ver is None or ver < (0, 1, 16, 1):
                     f.append(Finding("M003", "high", "vulnerable", "mcp-remote 0.1.16 미만 가능성: CVE-2025-6514(원격 명령 실행)", pkg))
     if isinstance(url, str):
+        f.append(Finding("M007", "high", "coverage", "원격 MCP 서버는 stdio 보안 프록시가 검사하지 못함", url))
         if url.startswith("http://") and not re.match(r"http://(127\.0\.0\.1|localhost|\[::1\])", url):
             f.append(Finding("M004", "medium", "transport", "원격 MCP 서버를 암호화 없이(http) 연결", url))
     for blob_name in ("env", "headers"):

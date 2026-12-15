@@ -17,7 +17,7 @@ web = ["pywin32", "websocket-client"]
 agentguard = "agentguard.cli:main"
 
 [tool.setuptools]
-packages = ["agentguard"]
+packages = ["agentguard", "agentguard.adapters"]
 
 [tool.setuptools.package-data]
 agentguard = ["rules.json", "data/*.json"]

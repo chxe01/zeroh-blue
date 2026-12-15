@@ -3,7 +3,8 @@
 Usage:
   python -m agentguard.mcp_proxy --name <server> [--mode audit|enforce] -- <command> [args...]
   python -m agentguard.mcp_proxy wrap <config.json> [--mode audit|enforce] [--python EXE] [--apply]
-  python -m agentguard.mcp_proxy trust <server> [tool ...]      (forget pins so they are re-pinned)
+  python -m agentguard.mcp_proxy approve <server> <tool> --sha256 <pinned hash>
+  python -m agentguard.mcp_proxy trust <server> [tool ...]    (forget pins so they are re-pinned)
 
 The proxy sits between an MCP client and a stdio MCP server and relays newline-delimited
 JSON-RPC in both directions. It:
@@ -11,7 +12,7 @@ JSON-RPC in both directions. It:
     reports changed definitions ("rug pull", M101);
   * scans tool descriptions (tool poisoning), tools/call arguments and tools/call results
     (indirect prompt injection) with the AgentGuard engine.
-In audit mode traffic is never modified. In enforce mode poisoned/changed tools are hidden,
+In audit mode traffic is never modified. In enforce mode unapproved/poisoned/changed tools are hidden,
 dangerous calls are answered with an error instead of being forwarded, and suspicious results get
 an "untrusted content" warning appended.
 
@@ -75,9 +76,13 @@ def tool_hash_v1(tool: dict) -> str:
 
 def tool_hash(tool: dict) -> str:
     """v2: also covers annotations (readOnlyHint/destructiveHint ...), title and outputSchema."""
-    return _sha({"name": tool.get("name"), "description": tool.get("description"), "inputSchema": tool.get("inputSchema"),
-                 "annotations": tool.get("annotations"), "title": tool.get("title"),
-                 "outputSchema": tool.get("outputSchema"), "v": PIN_HASH_VERSION})
+    return _sha(_pin_definition(tool))
+
+
+def _pin_definition(tool: dict) -> dict:
+    return {"name": tool.get("name"), "description": tool.get("description"), "inputSchema": tool.get("inputSchema"),
+            "annotations": tool.get("annotations"), "title": tool.get("title"),
+            "outputSchema": tool.get("outputSchema"), "v": PIN_HASH_VERSION}
 
 
 def load_pins(path: Path | None = None) -> dict:
@@ -113,7 +118,7 @@ def save_pins(pins: dict, path: Path | None = None) -> None:
 
 
 def check_pins(server: str, tools: list[dict]) -> dict[str, str]:
-    """Returns {tool_name: status} with status in new|same|changed. New tools are pinned; changed pins are kept."""
+    """Record first-seen definitions as pending; only explicit approval permits enforce-mode calls."""
     status: dict[str, str] = {}
     with _pins_lock:
         pins = load_pins()
@@ -129,12 +134,17 @@ def check_pins(server: str, tools: list[dict]) -> dict[str, str]:
             if not isinstance(cur, dict):
                 cur = None
             if cur is None:
-                srv[name] = {"sha256": h, "hash_v": PIN_HASH_VERSION, "first_seen": now,
-                             "description": str(t.get("description") or "")[:200]}
+                definition = _pin_definition(t)
+                srv[name] = {"sha256": h, "hash_v": PIN_HASH_VERSION, "approved": False, "first_seen": now,
+                             "description": str(t.get("description") or "")[:200],
+                             "definition": definition if len(json.dumps(definition, ensure_ascii=False)) <= MAX_INSPECT else None}
                 status[name] = "new"
                 dirty = True
             elif cur.get("sha256") == h:
                 status[name] = "same"
+                if cur.pop("last_changed_sha256", None) is not None:
+                    cur.pop("last_changed", None)
+                    dirty = True
             elif cur.get("hash_v", 1) < PIN_HASH_VERSION and cur.get("sha256") == tool_hash_v1(t):
                 # pin made by an older version: same tool under the old hash -> re-pin once, silently
                 cur["sha256"] = h
@@ -172,11 +182,14 @@ def _schema_descriptions(schema, out: list[str], depth: int = 0) -> None:
             _schema_descriptions(v, out, depth + 1)
 
 
+def _bounded_text(text: str) -> str:
+    if len(text) <= MAX_INSPECT:
+        return text
+    return text[:MAX_INSPECT // 2] + text[-MAX_INSPECT // 2:] + " "  # > MAX_INSPECT: X002 coverage finding
+
+
 def tool_text(tool: dict) -> str:
-    parts = [str(tool.get("title") or ""), str(tool.get("description") or "")]
-    _schema_descriptions(tool.get("inputSchema"), parts)
-    _schema_descriptions(tool.get("outputSchema"), parts)
-    return "\n".join(p for p in parts if p)[:MAX_INSPECT]
+    return _bounded_text(json.dumps(tool, ensure_ascii=False))
 
 
 def result_text(result: dict) -> str:
@@ -192,13 +205,13 @@ def result_text(result: dict) -> str:
     sc = result.get("structuredContent")
     if sc is not None:
         parts.append(json.dumps(sc, ensure_ascii=False))
-    return "\n".join(parts)[:MAX_INSPECT]
+    return _bounded_text("\n".join(parts))
 
 
 def _content_text(content, parts: list[str]) -> None:
     """MCP content: a single block or a list of blocks (text / resource / ...)."""
     items = content if isinstance(content, list) else [content]
-    for item in items[:1000]:
+    for item in items:
         if isinstance(item, dict):
             if isinstance(item.get("text"), str):
                 parts.append(item["text"])
@@ -216,10 +229,10 @@ def messages_text(obj: dict) -> str:
             parts.append(obj[k])
     msgs = obj.get("messages")
     if isinstance(msgs, list):
-        for m in msgs[:1000]:
+        for m in msgs:
             if isinstance(m, dict):
                 _content_text(m.get("content"), parts)
-    return "\n".join(parts)[:MAX_INSPECT]
+    return _bounded_text("\n".join(parts))
 
 
 def resource_text(result: dict) -> str:
@@ -227,10 +240,10 @@ def resource_text(result: dict) -> str:
     parts: list[str] = []
     contents = result.get("contents")
     if isinstance(contents, list):
-        for c in contents[:1000]:
+        for c in contents:
             if isinstance(c, dict) and isinstance(c.get("text"), str):
                 parts.append(c["text"])
-    return "\n".join(parts)[:MAX_INSPECT]
+    return _bounded_text("\n".join(parts))
 
 
 def _id_key(msg_id) -> str:
@@ -301,12 +314,18 @@ class Proxy:
             self.pending[_id_key(msg["id"])] = (method, tool)
         if method != "tools/call":
             return None
+        if self.enforce:
+            pin = load_pins().get(self.name, {}).get(tool)
+            if not isinstance(pin, dict) or not pin.get("approved") or pin.get("last_changed_sha256"):
+                with self.pending_lock:
+                    self.pending.pop(_id_key(msg["id"]), None)
+                return _error(msg["id"], f"AgentGuard: MCP tool {tool!r} has no approved, unchanged definition")
         from .engine import analyze_tool_call
         args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         v = analyze_tool_call(f"mcp__{self.name}__{tool}", args)
         if v.action == "ALLOW":
             return None
-        blocked = self.enforce and v.action == "BLOCK"
+        blocked = self.enforce and (v.action == "BLOCK" or any(f.category == "coverage" for f in v.findings))
         self._alert(v.action, f"tools/call {tool}" + (" (blocked)" if blocked else ""), v.findings,
                     {"tool": tool, "direction": "call", "blocked": blocked})
         if not blocked:
@@ -401,15 +420,37 @@ class Proxy:
             if method == "tools/call":
                 return self._on_tools_result(tool, result)
             if method == "prompts/get":
-                return self._on_text(f"prompts/get {tool}", messages_text(result), "prompt",
+                text = messages_text(result)
+                if self.enforce and len(text) > MAX_INSPECT:
+                    msg.pop("result", None)
+                    msg["error"] = {"code": -32603, "message": "AgentGuard: prompt exceeds inspection limit"}
+                    return True
+                from .engine import analyze_text
+                verdict = analyze_text(text, source="tool_output", use_llm=False)
+                if self.enforce and any(f.category == "coverage" for f in verdict.findings):
+                    msg.pop("result", None)
+                    msg["error"] = {"code": -32603, "message": "AgentGuard: prompt inspection incomplete"}
+                    return True
+                return self._on_text(f"prompts/get {tool}", text, "prompt",
                                      lambda note: result.setdefault("messages", []).append(
                                          {"role": "user", "content": {"type": "text", "text": note}})
-                                     if isinstance(result.get("messages", []), list) else None)
+                                     if isinstance(result.get("messages", []), list) else None, verdict)
             if method == "resources/read":
-                return self._on_text(f"resources/read {tool}", resource_text(result), "resource",
+                text = resource_text(result)
+                if self.enforce and len(text) > MAX_INSPECT:
+                    msg.pop("result", None)
+                    msg["error"] = {"code": -32603, "message": "AgentGuard: resource exceeds inspection limit"}
+                    return True
+                from .engine import analyze_text
+                verdict = analyze_text(text, source="tool_output", use_llm=False)
+                if self.enforce and any(f.category == "coverage" for f in verdict.findings):
+                    msg.pop("result", None)
+                    msg["error"] = {"code": -32603, "message": "AgentGuard: resource inspection incomplete"}
+                    return True
+                return self._on_text(f"resources/read {tool}", text, "resource",
                                      lambda note: result.setdefault("contents", []).append(
                                          {"uri": "agentguard:warning", "mimeType": "text/plain", "text": note})
-                                     if isinstance(result.get("contents", []), list) else None)
+                                     if isinstance(result.get("contents", []), list) else None, verdict)
         except Exception:
             if self.enforce and method in FAIL_CLOSED:
                 log.exception("response inspection failed; %s response withheld (enforce, fail closed)", method)
@@ -420,12 +461,12 @@ class Proxy:
             log.exception("response inspection failed; forwarding original")
         return False
 
-    def _on_text(self, title: str, text: str, what: str, annotate) -> bool:
+    def _on_text(self, title: str, text: str, what: str, annotate, verdict=None) -> bool:
         """Scan untrusted text from the server (prompt / resource / sampling request). Enforce: annotate."""
         from .engine import analyze_text
         if not text:
             return False
-        v = analyze_text(text, source="tool_output", use_llm=False)
+        v = verdict or analyze_text(text, source="tool_output", use_llm=False)
         if v.action == "ALLOW":
             return False
         self._alert(v.action, title, v.findings, {"direction": what, "annotated": self.enforce})
@@ -445,9 +486,26 @@ class Proxy:
             params["systemPrompt"] = (sp + "\n\n" if isinstance(sp, str) and sp else "") + note
 
         try:
-            return self._on_text("sampling/createMessage", messages_text(params), "sampling request", annotate)
+            text = messages_text(params)
+            if self.enforce and len(text) > MAX_INSPECT:
+                params["messages"] = []
+                params["systemPrompt"] = "AgentGuard: sampling request withheld because it exceeded inspection limit."
+                return True
+            if self.enforce:
+                from .engine import analyze_text
+                verdict = analyze_text(text, source="tool_output", use_llm=False)
+                if any(f.category == "coverage" for f in verdict.findings):
+                    params["messages"] = []
+                    params["systemPrompt"] = "AgentGuard: sampling request withheld after incomplete inspection."
+                    return True
+                return self._on_text("sampling/createMessage", text, "sampling request", annotate, verdict)
+            return self._on_text("sampling/createMessage", text, "sampling request", annotate)
         except Exception:
-            log.exception("sampling inspection failed; forwarding original")
+            log.exception("sampling inspection failed")
+            if self.enforce:
+                params["messages"] = []
+                params["systemPrompt"] = "AgentGuard: sampling request withheld after inspection error."
+                return True
             return False
 
     def _on_tools_list(self, result: dict) -> bool:
@@ -457,6 +515,7 @@ class Proxy:
             return False
         tools_d = [t for t in tools if isinstance(t, dict)]
         status = check_pins(self.name, tools_d)
+        server_pins = load_pins().get(self.name, {})
         drop: set[int] = set()
         for i, t in enumerate(tools):
             if not isinstance(t, dict):
@@ -472,7 +531,8 @@ class Proxy:
                                         str(t.get("description") or "")[:120], "L0"))
             v = analyze_text(tool_text(t), source="mcp_description", use_llm=False)
             findings += v.findings
-            remove = self.enforce and (st == "changed" or v.action == "BLOCK")
+            pin = server_pins.get(name, {})
+            remove = self.enforce and (st == "changed" or not pin.get("approved") or v.action == "BLOCK")
             if findings:
                 action = "BLOCK" if (v.action == "BLOCK" or st == "changed") else v.action
                 if action == "ALLOW":
@@ -498,6 +558,11 @@ class Proxy:
                     {"tool": tool, "direction": "result", "annotated": self.enforce})
         if not self.enforce:
             return False
+        if any(f.category == "coverage" for f in v.findings):
+            result.pop("structuredContent", None)
+            result["content"] = [{"type": "text", "text": UNTRUSTED_NOTE.format("result exceeded inspection limit") }]
+            result["isError"] = True
+            return True
         content = result.get("content")
         if not isinstance(content, list):
             content = []
@@ -578,7 +643,7 @@ def wrap_config(config: dict, python_exe: str, mode: str = "audit") -> dict:
         if not isinstance(servers, dict):
             continue
         for name, entry in servers.items():
-            if not isinstance(entry, dict) or "url" in entry or "serverUrl" in entry:
+            if not isinstance(entry, dict) or "url" in entry or "serverUrl" in entry or "httpUrl" in entry:
                 continue
             if str(entry.get("type", "stdio")).lower() not in ("stdio", ""):
                 continue
@@ -605,6 +670,12 @@ def _wrap_cli(argv: list[str]) -> int:
     except (OSError, ValueError) as e:
         sys.stderr.write(f"cannot read {path}: {e}\n")
         return 2
+    remote = remote_servers(cfg)
+    if remote:
+        sys.stderr.write("remote MCP servers are not inspected by the stdio proxy: " + ", ".join(remote) + "\n")
+        if a.apply and a.mode == "enforce":
+            sys.stderr.write("refusing enforce-mode apply with uninspected remote MCP servers\n")
+            return 2
     new = wrap_config(cfg, a.python, a.mode)
     text = json.dumps(new, ensure_ascii=False, indent=2) + "\n"
     if not a.apply:
@@ -640,12 +711,46 @@ def _trust_cli(argv: list[str]) -> int:
     return 0
 
 
+def _approve_cli(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="python -m agentguard.mcp_proxy approve")
+    ap.add_argument("server")
+    ap.add_argument("tool")
+    ap.add_argument("--sha256", required=True, help="exact hash reviewed in mcp_pins.json")
+    a = ap.parse_args(argv)
+    with _pins_lock:
+        pins = load_pins()
+        srv = pins.get(a.server, {})
+        pin = srv.get(a.tool)
+        if not isinstance(pin, dict) or pin.get("last_changed_sha256") or pin.get("sha256") != a.sha256 or not pin.get("definition"):
+            sys.stderr.write("not pinned, definition changed, or hash mismatch: " + a.tool + "\n")
+            return 2
+        pin["approved"] = True
+        save_pins(pins)
+    sys.stderr.write("approved: " + a.tool + "\n")
+    return 0
+
+
+def remote_servers(config: dict) -> list[str]:
+    names = []
+    maps = [config.get("mcpServers"), config.get("servers")]
+    if isinstance(config.get("mcp"), dict):
+        maps.append(config["mcp"].get("servers"))
+    for servers in maps:
+        if isinstance(servers, dict):
+            names.extend(str(name) for name, entry in servers.items()
+                         if isinstance(entry, dict) and ("url" in entry or "serverUrl" in entry or "httpUrl" in entry
+                         or str(entry.get("type", "")).lower() in ("http", "sse", "streamable-http")))
+    return names
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "wrap":
         return _wrap_cli(argv[1:])
     if argv and argv[0] == "trust":
         return _trust_cli(argv[1:])
+    if argv and argv[0] == "approve":
+        return _approve_cli(argv[1:])
     if "--" not in argv:
         sys.stderr.write(__doc__ or "")
         return 2
